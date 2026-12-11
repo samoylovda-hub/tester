@@ -1,0 +1,129 @@
+name: Build APK
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+      - name: Build Android App
+        run: |
+          mkdir -p www
+          cp index.html www/
+          npm init -y
+          npm install @capacitor/core @capacitor/cli @capacitor/android
+          npx cap init "MultiMeter" "com.samoylovda.multimeter" --web-dir=www
+          npx cap add android
+          npx cap sync
+
+          sed -i 's/<uses-permission android:name="android.permission.INTERNET" \/>/<uses-permission android:name="android.permission.INTERNET" \/>\n    <uses-permission android:name="android.permission.RECORD_AUDIO" \/>/' android/app/src/main/AndroidManifest.xml
+
+          cat << 'EOF' > android/app/src/main/java/com/samoylovda/multimeter/MainActivity.java
+          package com.samoylovda.multimeter;
+
+          import android.Manifest;
+          import android.content.Context;
+          import android.content.pm.PackageManager;
+          import android.hardware.Sensor;
+          import android.hardware.SensorEvent;
+          import android.hardware.SensorEventListener;
+          import android.hardware.SensorManager;
+          import android.os.Bundle;
+          import android.webkit.PermissionRequest;
+          import android.webkit.WebChromeClient;
+          import android.webkit.JavascriptInterface;
+          import androidx.core.app.ActivityCompat;
+          import androidx.core.content.ContextCompat;
+          import com.getcapacitor.BridgeActivity;
+
+          public class MainActivity extends BridgeActivity implements SensorEventListener {
+              private SensorManager sensorManager;
+              private Sensor lightSensor;
+              private Sensor magSensor;
+              private float currentLux = -1f;
+              private float magX = 0f, magY = 0f, magZ = 0f, magTotal = 0f;
+
+              @Override
+              public void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+
+                  if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                      ActivityCompat.requestPermissions(this, new String[]{Manifest.permission.RECORD_AUDIO}, 101);
+                  }
+
+                  sensorManager = (SensorManager) getSystemService(Context.SENSOR_SERVICE);
+                  if (sensorManager != null) {
+                      lightSensor = sensorManager.getDefaultSensor(Sensor.TYPE_LIGHT);
+                      magSensor = sensorManager.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD);
+                  }
+
+                  this.bridge.getWebView().addJavascriptInterface(new Object() {
+                      @JavascriptInterface
+                      public float getLux() { return currentLux; }
+
+                      @JavascriptInterface
+                      public String getMag() { return magX + "," + magY + "," + magZ + "," + magTotal; }
+                  }, "AndroidSensors");
+
+                  this.bridge.getWebView().setWebChromeClient(new WebChromeClient() {
+                      @Override
+                      public void onPermissionRequest(final PermissionRequest request) {
+                          request.grant(request.getResources());
+                      }
+                  });
+              }
+
+              @Override
+              public void onResume() {
+                  super.onResume();
+                  if (lightSensor != null) sensorManager.registerListener(this, lightSensor, SensorManager.SENSOR_DELAY_UI);
+                  if (magSensor != null) sensorManager.registerListener(this, magSensor, SensorManager.SENSOR_DELAY_UI);
+              }
+
+              @Override
+              public void onPause() {
+                  super.onPause();
+                  if (sensorManager != null) sensorManager.unregisterListener(this);
+              }
+
+              @Override
+              public void onSensorChanged(SensorEvent event) {
+                  if (event.sensor.getType() == Sensor.TYPE_LIGHT) {
+                      currentLux = event.values[0];
+                  } else if (event.sensor.getType() == Sensor.TYPE_MAGNETIC_FIELD) {
+                      magX = event.values[0];
+                      magY = event.values[1];
+                      magZ = event.values[2];
+                      magTotal = (float) Math.sqrt(magX * magX + magY * magY + magZ * magZ);
+                  }
+              }
+
+              @Override
+              public void onAccuracyChanged(Sensor sensor, int accuracy) {}
+          }
+          EOF
+
+          cat << 'EOF' >> android/app/build.gradle
+          dependencies {
+              implementation(platform("org.jetbrains.kotlin:kotlin-bom:1.8.22"))
+          }
+          EOF
+
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MultiMeter-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
