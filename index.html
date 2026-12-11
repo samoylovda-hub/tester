@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>Карманный тестер</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; font-family: sans-serif; }
+  body { background: #121417; color: #f0f2f5; display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
+  .tabs { display: flex; background: #1c2026; border-bottom: 1px solid #2c323b; }
+  .tab { flex: 1; padding: 14px 6px; text-align: center; font-size: 14px; font-weight: 600; color: #8b949e; cursor: pointer; border-bottom: 3px solid transparent; }
+  .tab.active { color: #58a6ff; border-bottom-color: #58a6ff; background: #22272e; }
+  .panel { display: none; flex: 1; flex-direction: column; align-items: center; justify-content: space-between; padding: 24px 16px; text-align: center; }
+  .panel.active { display: flex; }
+  .title { font-size: 18px; color: #8b949e; text-transform: uppercase; letter-spacing: 1px; }
+  .dial { width: 220px; height: 220px; border-radius: 50%; border: 8px solid #2c323b; display: flex; flex-direction: column; align-items: center; justify-content: center; background: #1a1e24; }
+  .val { font-size: 50px; font-weight: 700; }
+  .unit { font-size: 18px; color: #8b949e; margin-top: 4px; }
+  .status { font-size: 15px; padding: 10px 14px; border-radius: 8px; background: #1c2026; width: 100%; max-width: 340px; }
+  .bar-wrap { width: 100%; max-width: 340px; height: 16px; background: #22272e; border-radius: 8px; overflow: hidden; }
+  .bar-fill { height: 100%; width: 0%; background: #3fb950; transition: width 0.1s; }
+  .stats { display: flex; justify-content: space-around; width: 100%; max-width: 340px; background: #1c2026; padding: 12px; border-radius: 10px; font-size: 14px; }
+  .stats div span { display: block; font-size: 18px; font-weight: 700; color: #fff; margin-top: 2px; }
+  .btn { background: #238636; color: #fff; border: none; padding: 14px 20px; font-size: 16px; font-weight: 600; border-radius: 10px; cursor: pointer; width: 100%; max-width: 340px; }
+  .btn.blue { background: #1f6feb; }
+  .btn.stop { background: #da3633; }
+  .row-btns { display: flex; gap: 10px; width: 100%; max-width: 340px; }
+</style>
+</head>
+<body>
+
+  <div class="tabs">
+    <div class="tab active" onclick="switchTab(0)">🔊 Шумомер</div>
+    <div class="tab" onclick="switchTab(1)">☀️ Свет</div>
+    <div class="tab" onclick="switchTab(2)">🧲 Металл</div>
+  </div>
+
+  <div class="panel active" id="panel0">
+    <div class="title">Уровень шума</div>
+    <div class="dial" id="dbDial">
+      <div class="val" id="dbVal">0</div>
+      <div class="unit">дБ</div>
+    </div>
+    <div class="bar-wrap"><div class="bar-fill" id="dbBar"></div></div>
+    <div class="status" id="dbStatus">Нажмите «Запустить микрофон»</div>
+    <div class="stats">
+      <div>Мин <span id="dbMin">--</span></div>
+      <div>Макс <span id="dbMax">--</span></div>
+    </div>
+    <button class="btn" id="micBtn" onclick="toggleMic()">Запустить микрофон</button>
+  </div>
+
+  <div class="panel" id="panel1">
+    <div class="title">Освещённость</div>
+    <div class="dial" id="luxDial">
+      <div class="val" id="luxVal">0</div>
+      <div class="unit">Люкс (lx)</div>
+    </div>
+    <div class="bar-wrap"><div class="bar-fill" id="luxBar"></div></div>
+    <div class="status" id="luxStatus">Ожидание датчика...</div>
+    <div class="stats">
+      <div>Норма <span>300–500 лк</span></div>
+      <div>Макс <span id="luxMax">0</span></div>
+    </div>
+    <button class="btn blue" onclick="resetLux()">Сбросить максимум</button>
+  </div>
+
+  <div class="panel" id="panel2">
+    <div class="title">Металлоискатель</div>
+    <div class="dial" id="magDial">
+      <div class="val" id="magVal">0</div>
+      <div class="unit">мкТл</div>
+    </div>
+    <div class="bar-wrap"><div class="bar-fill" id="magBar"></div></div>
+    <div class="status" id="magStatus">Фон Земли: ~45–60 мкТл</div>
+    <div class="stats">
+      <div>X <span id="magX">0</span></div>
+      <div>Y <span id="magY">0</span></div>
+      <div>Z <span id="magZ">0</span></div>
+    </div>
+    <div class="row-btns">
+      <button class="btn blue" onclick="calibrateMag()">Калибровка (0)</button>
+      <button class="btn" id="beepBtn" onclick="toggleBeep()">Звук: ВЫКЛ</button>
+    </div>
+  </div>
+
+<script>
+  function switchTab(idx) {
+    document.querySelectorAll('.tab').forEach((t, i) => t.classList.toggle('active', i === idx));
+    document.querySelectorAll('.panel').forEach((p, i) => p.classList.toggle('active', i === idx));
+  }
+
+  let audioCtx, analyser, micStream, micRunning = false;
+  let dbMin = 999, dbMax = 0;
+
+  async function toggleMic() {
+    const btn = document.getElementById('micBtn');
+    if (micRunning) {
+      micRunning = false;
+      if (micStream) micStream.getTracks().forEach(t => t.stop());
+      btn.textContent = 'Запустить микрофон';
+      btn.classList.remove('stop');
+      return;
+    }
+    try {
+      micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      const source = audioCtx.createMediaStreamSource(micStream);
+      analyser = audioCtx.createAnalyser();
+      analyser.fftSize = 512;
+      source.connect(analyser);
+      micRunning = true;
+      dbMin = 999; dbMax = 0;
+      btn.textContent = 'Остановить';
+      btn.classList.add('stop');
+      updateMic();
+    } catch (e) {
+      document.getElementById('dbStatus').textContent = 'Ошибка микрофона: ' + e.message;
+    }
+  }
+
+  function updateMic() {
+    if (!micRunning) return;
+    const data = new Uint8Array(analyser.frequencyBinCount);
+    analyser.getByteTimeDomainData(data);
+    let sum = 0;
+    for (let i = 0; i < data.length; i++) {
+      let v = (data[i] - 128) / 128;
+      sum += v * v;
+    }
+    let rms = Math.sqrt(sum / data.length);
+    let db = Math.max(20, Math.min(120, Math.round(20 * Math.log10(rms + 0.0001) + 95)));
+
+    document.getElementById('dbVal').textContent = db;
+    if (db < dbMin) { dbMin = db; document.getElementById('dbMin').textContent = dbMin; }
+    if (db > dbMax) { dbMax = db; document.getElementById('dbMax').textContent = dbMax; }
+
+    const bar = document.getElementById('dbBar');
+    const dial = document.getElementById('dbDial');
+    bar.style.width = Math.min(100, (db / 110) * 100) + '%';
+
+    let desc = 'Тихо (комната)';
+    let color = '#3fb950';
+    if (db > 55) { desc = 'Разговор / улица'; color = '#d29922'; }
+    if (db > 75) { desc = 'Шумно (транспорт / станок)'; color = '#db6d28'; }
+    if (db > 90) { desc = 'Очень громко!'; color = '#f85149'; }
+
+    bar.style.background = color;
+    dial.style.borderColor = color;
+    document.getElementById('dbStatus').textContent = desc;
+    requestAnimationFrame(updateMic);
+  }
+
+  let luxMax = 0, magBase = 0, beepEnabled = false, beepCtx = null, lastBeepTime = 0;
+
+  function resetLux() {
+    luxMax = 0;
+    document.getElementById('luxMax').textContent = '0';
+  }
+
+  function calibrateMag() {
+    if (window.AndroidSensors) {
+      const parts = window.AndroidSensors.getMag().split(',');
+      magBase = parseFloat(parts[3]) || 0;
+    }
+  }
+
+  function toggleBeep() {
+    beepEnabled = !beepEnabled;
+    const btn = document.getElementById('beepBtn');
+    btn.textContent = beepEnabled ? 'Звук: ВКЛ' : 'Звук: ВЫКЛ';
+    btn.style.background = beepEnabled ? '#238636' : '#30363d';
+    if (beepEnabled && !beepCtx) {
+      beepCtx = new (window.AudioContext || window.webkitAudioContext)();
+    }
+  }
+
+  function playBeep(freq) {
+    if (!beepEnabled || !beepCtx) return;
+    const now = Date.now();
+    if (now - lastBeepTime < 140) return;
+    lastBeepTime = now;
+    const osc = beepCtx.createOscillator();
+    const gain = beepCtx.createGain();
+    osc.frequency.value = freq;
+    gain.gain.value = 0.15;
+    osc.connect(gain);
+    gain.connect(beepCtx.destination);
+    osc.start();
+    osc.stop(beepCtx.currentTime + 0.08);
+  }
+
+  setInterval(() => {
+    if (!window.AndroidSensors) return;
+
+    const lux = window.AndroidSensors.getLux();
+    if (lux >= 0) {
+      const l = Math.round(lux);
+      document.getElementById('luxVal').textContent = l;
+      if (l > luxMax) { luxMax = l; document.getElementById('luxMax').textContent = luxMax; }
+      document.getElementById('luxBar').style.width = Math.min(100, (l / 1000) * 100) + '%';
+
+      let lDesc = 'Темно / сумерки';
+      if (l >= 50) lDesc = 'Тусклый свет';
+      if (l >= 250) lDesc = 'Норма для комнаты и офиса';
+      if (l >= 600) lDesc = 'Яркий рабочий свет';
+      if (l >= 5000) lDesc = 'Прямой солнечный свет';
+      document.getElementById('luxStatus').textContent = lDesc;
+    }
+
+    const magStr = window.AndroidSensors.getMag();
+    if (magStr) {
+      const [x, y, z, total] = magStr.split(',').map(Number);
+      const val = Math.abs(total - magBase);
+      document.getElementById('magVal').textContent = Math.round(val);
+      document.getElementById('magX').textContent = Math.round(x);
+      document.getElementById('magY').textContent = Math.round(y);
+      document.getElementById('magZ').textContent = Math.round(z);
+
+      const threshold = magBase > 0 ? 25 : 80;
+      const pct = Math.min(100, (val / (threshold * 2.5)) * 100);
+      const mBar = document.getElementById('magBar');
+      const mDial = document.getElementById('magDial');
+      mBar.style.width = pct + '%';
+
+      if (val > threshold) {
+        mBar.style.background = '#f85149';
+        mDial.style.borderColor = '#f85149';
+        document.getElementById('magStatus').textContent = 'ОБНАРУЖЕН МЕТАЛЛ / ПРОВОДКА!';
+        playBeep(400 + Math.min(800, val * 3));
+      } else {
+        mBar.style.background = '#3fb950';
+        mDial.style.borderColor = '#2c323b';
+        document.getElementById('magStatus').textContent = magBase > 0 ? 'Откалибровано (поиск от 0)' : 'Фон в норме (нажмите Калибровка)';
+      }
+    }
+  }, 100);
+</script>
+</body>
+</html>
